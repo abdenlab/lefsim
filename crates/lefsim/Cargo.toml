@@ -12,7 +12,6 @@ keywords = ["loop-extrusion", "chromatin", "simulation", "gillespie", "biology"]
 categories = ["science", "simulation"]
 
 [dependencies]
-slotmap.workspace = true
 smallvec.workspace = true
 rand.workspace = true
 rand_pcg.workspace = true

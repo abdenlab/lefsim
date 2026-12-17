@@ -5,15 +5,14 @@
 //! schedule is represented by an `+∞` priority that sits at the bottom of
 //! the heap without ever being removed. Updating an action's priority via
 //! [`IndexedHeap::update`] re-heapifies in place in O(log n) using a
-//! slotmap-backed position index — no hash table lookups, no stale
+//! key-indexed position index — no hash table lookups, no stale
 //! entries to drain on pop.
 //!
 //! Internal to the sim module; not part of the public crate surface.
 
-use slotmap::SecondaryMap;
 use std::cmp::Ordering;
 
-use crate::model::{Action, LefKey, LegKey};
+use crate::model::Action;
 
 /// Heap priority. Smaller compares first (min-heap). Total order via
 /// [`f64::total_cmp`]; `Priority::NEVER` is `+∞` and acts as a sentinel
@@ -43,6 +42,9 @@ impl Ord for Priority {
     }
 }
 
+/// A position index entry for an action not in the heap.
+const ABSENT: usize = usize::MAX;
+
 #[derive(Copy, Clone, Debug)]
 struct Node {
     priority: Priority,
@@ -52,8 +54,8 @@ struct Node {
 /// Min-heap of actions keyed by event time, supporting O(log n) updates
 /// of any element's priority by `Action` key.
 ///
-/// Internally a flat binary heap (`Vec<Node>`) plus two slotmap-backed
-/// position indices — one per action variant — so a node's heap index
+/// Internally a flat binary heap (`Vec<Node>`) plus three position indices
+/// — one per action variant, indexed by the action's key — so a node's heap index
 /// can be found from its `Action` in O(1) without hashing.
 ///
 /// Invariant: every action ever inserted stays in the heap for the
@@ -64,30 +66,31 @@ struct Node {
 #[derive(Clone)]
 pub(super) struct IndexedHeap {
     nodes: Vec<Node>,
-    /// Heap index of `Action::Step { leg }`.
-    step_pos: SecondaryMap<LegKey, usize>,
-    /// Heap index of `Action::Respawn { lef }`.
-    respawn_pos: SecondaryMap<LefKey, usize>,
-    /// Heap index of `Action::Evict { leg }`.
-    evict_pos: SecondaryMap<LegKey, usize>,
+    /// Heap index of `Action::Step { leg }`, by leg index; `ABSENT` if not
+    /// in the heap.
+    step_pos: Vec<usize>,
+    /// Heap index of `Action::Respawn { lef }`, by LEF index.
+    respawn_pos: Vec<usize>,
+    /// Heap index of `Action::Evict { leg }`, by leg index.
+    evict_pos: Vec<usize>,
 }
 
 impl IndexedHeap {
     pub fn new() -> Self {
         IndexedHeap {
             nodes: Vec::new(),
-            step_pos: SecondaryMap::new(),
-            respawn_pos: SecondaryMap::new(),
-            evict_pos: SecondaryMap::new(),
+            step_pos: Vec::new(),
+            respawn_pos: Vec::new(),
+            evict_pos: Vec::new(),
         }
     }
 
     pub fn with_capacity(cap: usize) -> Self {
         IndexedHeap {
             nodes: Vec::with_capacity(cap),
-            step_pos: SecondaryMap::with_capacity(cap),
-            respawn_pos: SecondaryMap::with_capacity(cap),
-            evict_pos: SecondaryMap::with_capacity(cap),
+            step_pos: Vec::with_capacity(cap),
+            respawn_pos: Vec::with_capacity(cap),
+            evict_pos: Vec::with_capacity(cap),
         }
     }
 
@@ -136,25 +139,24 @@ impl IndexedHeap {
     // ----- internals -----
 
     fn position(&self, action: Action) -> Option<usize> {
-        match action {
-            Action::Step { leg } => self.step_pos.get(leg).copied(),
-            Action::Respawn { lef } => self.respawn_pos.get(lef).copied(),
-            Action::Evict { leg } => self.evict_pos.get(leg).copied(),
-        }
+        let (index, i) = match action {
+            Action::Step { leg } => (&self.step_pos, leg.index()),
+            Action::Respawn { lef } => (&self.respawn_pos, lef.index()),
+            Action::Evict { leg } => (&self.evict_pos, leg.index()),
+        };
+        index.get(i).copied().filter(|&p| p != ABSENT)
     }
 
     fn set_position(&mut self, action: Action, idx: usize) {
-        match action {
-            Action::Step { leg } => {
-                self.step_pos.insert(leg, idx);
-            }
-            Action::Respawn { lef } => {
-                self.respawn_pos.insert(lef, idx);
-            }
-            Action::Evict { leg } => {
-                self.evict_pos.insert(leg, idx);
-            }
+        let (index, i) = match action {
+            Action::Step { leg } => (&mut self.step_pos, leg.index()),
+            Action::Respawn { lef } => (&mut self.respawn_pos, lef.index()),
+            Action::Evict { leg } => (&mut self.evict_pos, leg.index()),
+        };
+        if index.len() <= i {
+            index.resize(i + 1, ABSENT);
         }
+        index[i] = idx;
     }
 
     fn swap(&mut self, a: usize, b: usize) {
@@ -202,15 +204,11 @@ impl IndexedHeap {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use slotmap::SlotMap;
+    use crate::model::{ArenaKey, LegKey};
 
-    /// Mint `n` fresh `LegKey`s using a throwaway primary SlotMap.
-    /// SecondaryMap accepts any key from the same key type, including
-    /// keys minted by an unrelated map, since it identifies slots by the
-    /// raw u32 + generation under the hood.
+    /// `n` leg keys, `0..n`.
     fn n_leg_keys(n: usize) -> Vec<LegKey> {
-        let mut m: SlotMap<LegKey, ()> = SlotMap::with_key();
-        (0..n).map(|_| m.insert(())).collect()
+        (0..n).map(LegKey::from_index).collect()
     }
 
     fn step(k: LegKey) -> Action {

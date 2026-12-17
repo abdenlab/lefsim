@@ -63,9 +63,10 @@ pub mod model;
 pub mod sim;
 
 pub use model::{
-    Action, Ctcf, Direction, DistanceError, Lattice, LatticeError, Lef, LefKey, LefStates, Leg,
-    LegKey, LegState, LoopGraph, Mobility, Model, ModelError, Position, Rates, Schedule, SimRng,
-    Site, SiteKind, Spawn, SpawnError, SpawnRule, Time, World, WorldError, populate,
+    Action, Arena, ArenaKey, Ctcf, Direction, DistanceError, Lattice, LatticeError, Lef, LefKey,
+    LefStates, Leg, LegKey, LegState, LoopGraph, Mobility, Model, ModelError, Position, Rates,
+    Schedule, SimRng, Site, SiteKind, Spawn, SpawnError, SpawnRule, Time, World, WorldError,
+    populate,
 };
 pub use sim::record::{
     ColumnLengthError, EventColumns, EventFrames, EventRecorder, LefFrames, LefSnapshot, Observer,

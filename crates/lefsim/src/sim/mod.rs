@@ -26,7 +26,6 @@ pub use replay::{ReplayError, Replayer, distances_over};
 use std::sync::Arc;
 
 use rand::SeedableRng;
-use slotmap::SecondaryMap;
 
 use crate::model::action::Touched;
 use crate::model::{
@@ -64,8 +63,6 @@ pub struct Sim {
     rng: SimRng,
     spawn: SpawnSource,
     touched: Touched,
-    lef_ids: SecondaryMap<LefKey, u32>,
-    leg_ids: SecondaryMap<LegKey, u32>,
     events: u64,
     /// What the run started from, for recordings to say where they came
     /// from: the world, seed and clock at construction.
@@ -141,17 +138,6 @@ impl Sim {
             start_time.is_finite(),
             "start time must be finite, got {start_time}"
         );
-        let n_lefs = world.n_lefs();
-        let mut lef_ids = SecondaryMap::with_capacity(n_lefs);
-        let mut leg_ids = SecondaryMap::with_capacity(2 * n_lefs);
-        for (lef_id, &lef_k) in world.lef_order.iter().enumerate() {
-            let lef_id = lef_id as u32;
-            let [left, right] = world.lefs[lef_k].legs;
-            lef_ids.insert(lef_k, lef_id);
-            leg_ids.insert(left, 2 * lef_id);
-            leg_ids.insert(right, 2 * lef_id + 1);
-        }
-
         let mut rng = SimRng::seed_from_u64(seed);
         let mut engine = Engine::new(rates, start_time);
         engine.initialize(&world, &mut rng);
@@ -164,8 +150,6 @@ impl Sim {
             rng,
             spawn,
             touched: Touched::default(),
-            lef_ids,
-            leg_ids,
             events: 0,
         }
     }
@@ -254,12 +238,18 @@ impl Sim {
 
     /// Dense id of a LEF key belonging to this sim.
     pub fn lef_id(&self, key: LefKey) -> Option<u32> {
-        self.lef_ids.get(key).copied()
+        self.world
+            .lefs
+            .contains_key(key)
+            .then_some(key.index() as u32)
     }
 
     /// Dense id of a leg key belonging to this sim.
     pub fn leg_id(&self, key: LegKey) -> Option<u32> {
-        self.leg_ids.get(key).copied()
+        self.world
+            .legs
+            .contains_key(key)
+            .then_some(key.index() as u32)
     }
 
     /// A [`Recorder`] sized for this sim.
@@ -438,7 +428,7 @@ mod tests {
         assert_eq!(positions(&sim, 0), (10, 10));
         assert_eq!(positions(&sim, 1), (50, 50));
         assert_eq!(positions(&sim, 2), (20, 20));
-        for (i, &lef_k) in sim.world.lef_order.iter().enumerate() {
+        for (i, lef_k) in sim.world.lefs.keys().enumerate() {
             assert_eq!(sim.lef_id(lef_k), Some(i as u32));
             let [left, right] = sim.world.lefs[lef_k].legs;
             assert_eq!(sim.leg_id(left), Some(2 * i as u32));

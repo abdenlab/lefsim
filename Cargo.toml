@@ -17,7 +17,6 @@ homepage = "https://abdenlab.github.io/lefsim/"
 
 [workspace.dependencies]
 lefsim = { path = "crates/lefsim" }
-slotmap = "1"
 smallvec = "1"
 rand = { version = "0.8", default-features = false }
 rand_pcg = { version = "0.3", default-features = false }

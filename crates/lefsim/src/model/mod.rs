@@ -16,7 +16,7 @@ pub mod world;
 
 pub use action::{Action, Rates};
 pub use distance::{DistanceError, LoopGraph};
-pub use entity::{Lef, LefKey, Leg, LegKey, Mobility};
+pub use entity::{Arena, ArenaKey, Lef, LefKey, Leg, LegKey, Mobility};
 pub use lattice::{Ctcf, Direction, Lattice, LatticeError, Position, Site, SiteKind};
 pub use spawn::{Spawn, SpawnError, SpawnRule, populate};
 pub use world::{LefStates, LegState, World, WorldError};

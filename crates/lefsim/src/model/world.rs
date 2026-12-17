@@ -3,13 +3,11 @@
 //!
 //! Outside the world, the LEF state is the key-free [`LefStates`] table: one
 //! row per LEF (the row index is its `lef_id`), with each leg's position and
-//! mobility. Slotmap keys and the occupancy index stay internal.
-
-use slotmap::SlotMap;
+//! mobility. The occupancy index stays internal.
 
 use super::SimRng;
 use super::action::land_lef;
-use super::entity::{Lef, LefKey, Leg, LegKey, Mobility};
+use super::entity::{Arena, ArenaKey, Lef, LefKey, Leg, LegKey, Mobility};
 use super::lattice::{Direction, Lattice, Position, SiteKind};
 
 /// The state of one leg: where it is and whether it can move.
@@ -243,10 +241,10 @@ impl OccupancyBucket {
 )]
 pub struct World {
     pub(crate) lattice: Lattice,
-    pub(crate) legs: SlotMap<LegKey, Leg>,
-    pub(crate) lefs: SlotMap<LefKey, Lef>,
-    /// LEF keys in `lef_id` order (the order LEFs were added).
-    pub(crate) lef_order: Vec<LefKey>,
+    /// Leg `2i` is LEF `i`'s left-facing leg, `2i + 1` its right-facing.
+    pub(crate) legs: Arena<LegKey, Leg>,
+    /// In `lef_id` order (the order LEFs were added).
+    pub(crate) lefs: Arena<LefKey, Lef>,
     /// `occupancy[i]` lists the leg(s) currently sitting at site `i`.
     pub(crate) occupancy: Vec<OccupancyBucket>,
 }
@@ -263,9 +261,8 @@ impl World {
         let n = lattice.len();
         World {
             lattice,
-            legs: SlotMap::with_key(),
-            lefs: SlotMap::with_key(),
-            lef_order: Vec::new(),
+            legs: Arena::new(),
+            lefs: Arena::new(),
             occupancy: vec![OccupancyBucket::default(); n],
         }
     }
@@ -295,12 +292,15 @@ impl World {
 
     /// Number of LEFs.
     pub fn n_lefs(&self) -> usize {
-        self.lef_order.len()
+        self.lefs.len()
     }
 
     /// The left and right leg states of LEF `lef_id`.
     pub fn lef_state(&self, lef_id: usize) -> Option<(LegState, LegState)> {
-        let [l, r] = self.lefs[*self.lef_order.get(lef_id)?].legs;
+        if lef_id >= self.n_lefs() {
+            return None;
+        }
+        let [l, r] = self.lefs[LefKey::from_index(lef_id)].legs;
         let (l, r) = (&self.legs[l], &self.legs[r]);
         Some(((l.pos, l.mobility), (r.pos, r.mobility)))
     }
@@ -315,8 +315,8 @@ impl World {
     /// Append the LEF table, in `lef_id` order, to `out`: how snapshots are
     /// recorded without allocating.
     pub fn push_lef_states(&self, out: &mut LefStates) {
-        for &lef in &self.lef_order {
-            let [l, r] = self.lefs[lef].legs;
+        for lef in self.lefs.values() {
+            let [l, r] = lef.legs;
             let (l, r) = (&self.legs[l], &self.legs[r]);
             out.push((l.pos, l.mobility), (r.pos, r.mobility));
         }
@@ -362,29 +362,26 @@ impl World {
     /// Create a LEF in the given state, unchecked. Callers either validated
     /// it or produced it from the dynamics.
     pub(crate) fn insert_lef(&mut self, left: LegState, right: LegState) -> (LefKey, [LegKey; 2]) {
-        // Two-pass insert because each leg must reference the other.
-        let l1 = self.legs.insert(Leg {
-            pos: left.0,
-            lef: LefKey::default(),
-            partner: LegKey::default(),
-            facing: Direction::Left,
-            mobility: left.1,
-        });
-        let l2 = self.legs.insert(Leg {
-            pos: right.0,
-            lef: LefKey::default(),
-            partner: l1,
-            facing: Direction::Right,
-            mobility: right.1,
-        });
-        let lef_k = self.lefs.insert(Lef { legs: [l1, l2] });
-        let leg = &mut self.legs[l1];
-        leg.lef = lef_k;
-        leg.partner = l2;
-        self.legs[l2].lef = lef_k;
+        // Legs are only ever added in pairs, with their LEF, so leg keys
+        // follow from the LEF's: `2i` and `2i + 1`.
+        let lef_k = LefKey::from_index(self.lefs.len());
+        let [l1, l2] = lef_k.legs();
+        for (pos, mobility, facing, partner) in [
+            (left.0, left.1, Direction::Left, l2),
+            (right.0, right.1, Direction::Right, l1),
+        ] {
+            self.legs.push(Leg {
+                pos,
+                lef: lef_k,
+                partner,
+                facing,
+                mobility,
+            });
+        }
+        let pushed = self.lefs.push(Lef { legs: [l1, l2] });
+        debug_assert!(pushed == lef_k && self.legs.len() == 2 * self.lefs.len());
         self.insert_leg(l1, left.0);
         self.insert_leg(l2, right.0);
-        self.lef_order.push(lef_k);
         (lef_k, [l1, l2])
     }
 
@@ -403,11 +400,13 @@ impl World {
         &self.lattice
     }
 
-    pub fn legs(&self) -> &SlotMap<LegKey, Leg> {
+    /// Every leg, by key, in key order.
+    pub fn legs(&self) -> &Arena<LegKey, Leg> {
         &self.legs
     }
 
-    pub fn lefs(&self) -> &SlotMap<LefKey, Lef> {
+    /// Every LEF, by key, in `lef_id` order.
+    pub fn lefs(&self) -> &Arena<LefKey, Lef> {
         &self.lefs
     }
 
