@@ -6,7 +6,7 @@ use smallvec::SmallVec;
 
 use super::entity::{LefKey, LegKey, Mobility};
 use super::lattice::{Direction, Position, SiteKind};
-use super::spawn::Spawn;
+use super::spawn::{Spawn, sample_checked};
 use super::world::World;
 use super::{Schedule, SimRng, Time};
 
@@ -432,7 +432,7 @@ fn fire_respawn(
     world.remove_leg(l1, p1);
     world.remove_leg(l2, p2);
 
-    let new_pos = spawn.sample(world, rng);
+    let new_pos = sample_checked(spawn, world, rng);
 
     // Touch neighbors of the new spawn site.
     for d in [Direction::Left, Direction::Right] {

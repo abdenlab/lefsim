@@ -17,6 +17,12 @@ use super::world::World;
 pub trait Spawn {
     /// Pick a site for a (re)spawning LEF. The LEF itself is not in
     /// `world`'s occupancy while this runs.
+    ///
+    /// The site must be on the lattice and free: no leg may sit there. It
+    /// may be a CTCF; both legs then roll for capture as they land. The
+    /// engine checks this on every call and panics if it fails, because a
+    /// LEF landing on another would break the world's invariants. `sample`
+    /// must also only draw from `rng`, so that a seed fixes the run.
     fn sample(&self, world: &World, rng: &mut SimRng) -> Position;
 
     /// Whether this rule can always place a LEF when `n_lefs` LEFs share
@@ -122,12 +128,42 @@ pub fn populate(
 
 /// Sample a site with `rule` and land a new LEF there.
 pub(crate) fn place_lef(world: &mut World, rule: &dyn Spawn, rng: &mut SimRng) {
-    let pos = rule.sample(world, rng);
+    let pos = sample_checked(rule, world, rng);
     world.spawn_lef(pos, rng);
+}
+
+/// [`Spawn::sample`], with its contract checked: the site is on the lattice
+/// and free.
+pub(crate) fn sample_checked(rule: &dyn Spawn, world: &World, rng: &mut SimRng) -> Position {
+    let pos = rule.sample(world, rng);
+    assert!(
+        (pos as usize) < world.lattice.len() && !world.occupied(pos),
+        "spawn rule broke its contract: site {pos} is off the lattice or occupied"
+    );
+    pos
 }
 
 #[cfg(test)]
 mod tests {
+    /// A rule that always picks site 3, free or not.
+    struct Always3;
+
+    impl Spawn for Always3 {
+        fn sample(&self, _world: &World, _rng: &mut SimRng) -> Position {
+            3
+        }
+
+        fn check(&self, _lattice: &Lattice, _n_lefs: usize) -> Result<(), SpawnError> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "spawn rule broke its contract: site 3")]
+    fn a_rule_that_lands_on_a_leg_is_caught() {
+        let _ = populate(Lattice::plain(10).unwrap(), 2, &Always3, 0);
+    }
+
     use super::*;
     use crate::model::{Ctcf, Direction, Mobility};
 
