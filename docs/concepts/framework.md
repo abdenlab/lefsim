@@ -26,7 +26,10 @@ methods:
 
 - `schedule(&World, ..., now, &mut Rng) -> Schedule`: **pure**. Given the
     current world state and clock, when would this action next fire? Returns
-    `Schedule::At(t)` or `Schedule::Never`. It must not mutate.
+    `Schedule::At(t)` or `Schedule::Never`. It must not mutate. Internally it
+    has two steps: the action's rate class (which rate formula applies in this
+    state, naming a CTCF by its site), then that class's rate. Two states with
+    the same class give the same rate.
 - `fire(&mut World, ..., now, &mut Rng, &mut Touched)`: **mutates**. Applies the
     event's effects to the world and pushes every leg or LEF whose state (or
     scheduling-relevant neighborhood) changed into `Touched`.
@@ -51,14 +54,17 @@ the order and number of reschedules are part of a seeded trajectory.
 Rust's borrow checker has trouble with graph-shaped data where lots of things
 point at lots of other things. LEFs are exactly that: a LEF points at two legs,
 each leg points back at its LEF, and each lattice site's occupancy list points
-at legs. Instead of references, entities live in "arenas" (`SlotMap<K, V>`):
-lookup tables addressed by small, cheap-to-copy keys handed out on insertion.
+at legs. Instead of references, entities live in "arenas" (`Arena<K, V>`):
+append-only vectors addressed by small, cheap-to-copy typed keys. Since no
+entity is ever removed, a key is just an index, and the keys follow a fixed
+scheme: LEF `i` has key `i`, and its left- and right-facing legs have keys `2i`
+and `2i + 1`.
 
 - Legs: one leg key points to a leg (state: position, facing, mobility, its
     LEF).
 - LEFs: one LEF key points to a pair of leg keys.
 - Lattice occupancy: one site index points to 0, 1 or 2 leg keys (two only when
-    a freshly placed LEF has both legs on one site).
+    a freshly placed LEF has both legs on one site), held in two fixed slots.
 
 LEFs are recycled: when one unbinds, it rebinds elsewhere. No entities are
 created or destroyed during a run.
