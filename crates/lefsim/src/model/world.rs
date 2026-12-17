@@ -6,7 +6,6 @@
 //! mobility. Slotmap keys and the occupancy index stay internal.
 
 use slotmap::SlotMap;
-use smallvec::SmallVec;
 
 use super::SimRng;
 use super::action::land_lef;
@@ -181,10 +180,47 @@ impl std::fmt::Display for WorldError {
 
 impl std::error::Error for WorldError {}
 
-/// Per-site occupancy bucket. Multi-occupancy occurs transiently right after
-/// a respawn (paired legs sharing the spawn site). Inline capacity 2 covers
-/// that case without paying for a heap allocation.
-pub type OccupancyBucket = SmallVec<[LegKey; 2]>;
+/// The legs on one site, in the order they arrived. A site holds at most
+/// two legs, and two only when they are one LEF's (as right after it lands),
+/// so two fixed slots always suffice: [`World`]'s invariants guarantee it,
+/// and `push` panics rather than overflow.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct OccupancyBucket {
+    keys: [LegKey; 2],
+    len: u8,
+}
+
+impl OccupancyBucket {
+    /// The legs here, in arrival order.
+    pub fn as_slice(&self) -> &[LegKey] {
+        &self.keys[..self.len as usize]
+    }
+
+    pub fn len(&self) -> usize {
+        self.len as usize
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    fn push(&mut self, k: LegKey) {
+        assert!(self.len < 2, "a site holds at most two legs");
+        self.keys[self.len as usize] = k;
+        self.len += 1;
+    }
+
+    /// Remove every copy of `k`, keeping the others in order.
+    fn remove(&mut self, k: LegKey) {
+        let mut kept = OccupancyBucket::default();
+        for &x in self.as_slice() {
+            if x != k {
+                kept.push(x);
+            }
+        }
+        *self = kept;
+    }
+}
 
 /// The state of the system at a moment: a lattice and the LEFs on it.
 ///
@@ -230,7 +266,7 @@ impl World {
             legs: SlotMap::with_key(),
             lefs: SlotMap::with_key(),
             lef_order: Vec::new(),
-            occupancy: vec![OccupancyBucket::new(); n],
+            occupancy: vec![OccupancyBucket::default(); n],
         }
     }
 
@@ -360,7 +396,7 @@ impl World {
 
     /// Remove a leg from a site if present.
     pub(crate) fn remove_leg(&mut self, k: LegKey, p: Position) {
-        self.occupancy[p as usize].retain(|x| *x != k);
+        self.occupancy[p as usize].remove(k);
     }
 
     pub fn lattice(&self) -> &Lattice {
@@ -381,7 +417,7 @@ impl World {
     }
 
     pub fn legs_at(&self, p: Position) -> &[LegKey] {
-        &self.occupancy[p as usize]
+        self.occupancy[p as usize].as_slice()
     }
 
     /// Construct a new LEF with both legs sitting at `pos` and facing outward.
