@@ -47,7 +47,8 @@ first rate that applies:
 
 ## CTCFs
 
-A CTCF's `captures_from` names its capture side; the other side evicts.
+A CTCF's `captures_from` names its capture side; the other side, its back side
+(or evict side), evicts.
 
 - `captures_from: Right`: its right side captures, its left side evicts.
 - `captures_from: Left`: its left side captures, its right side evicts.

@@ -171,14 +171,15 @@ pub(crate) enum RateClass {
     Never,
     /// A step at the full `step` rate.
     Step,
-    /// A step onto the CTCF at this site, met from behind and bare: it
-    /// passes at `(1 - strength) * step`.
-    Pass(Position),
-    /// Eviction by the bare CTCF at this site, met from behind: at
-    /// `strength * step`.
-    Bound(Position),
-    /// Eviction by a CTCF held by a captured leg: at the full `step` rate.
-    Certain,
+    /// A step onto the back side of the CTCF at this site, which holds no
+    /// leg: it passes at `(1 - strength) * step`.
+    BacksideStep(Position),
+    /// Eviction at the back side of the CTCF at this site, which holds no
+    /// leg: at `strength * step`.
+    BacksideEvict(Position),
+    /// Eviction at the back side of a CTCF that holds a captured leg: at the
+    /// full `step` rate.
+    HeldBacksideEvict,
     /// A respawn at `respawn_captured`: either leg captured.
     RespawnCaptured,
     /// A respawn at `respawn_blocked`: either leg blocked, neither captured.
@@ -192,9 +193,9 @@ impl RateClass {
     pub(crate) fn rate(self, rates: &Rates, world: &World) -> f64 {
         match self {
             RateClass::Never => 0.0,
-            RateClass::Step | RateClass::Certain => rates.step,
-            RateClass::Pass(site) => (1.0 - strength(world, site)) * rates.step,
-            RateClass::Bound(site) => strength(world, site) * rates.step,
+            RateClass::Step | RateClass::HeldBacksideEvict => rates.step,
+            RateClass::BacksideStep(site) => (1.0 - strength(world, site)) * rates.step,
+            RateClass::BacksideEvict(site) => strength(world, site) * rates.step,
             RateClass::RespawnCaptured => rates.respawn_captured,
             RateClass::RespawnBlocked => rates.respawn_blocked,
             RateClass::RespawnBasal => rates.respawn,
@@ -296,7 +297,7 @@ fn step_class(leg_k: LegKey, world: &World) -> RateClass {
         // Immune to eviction: it just steps on.
         Ahead::CtcfBack(_) if protected(world, leg_k) => RateClass::Step,
         // Passing: the CTCF turns out unbound.
-        Ahead::CtcfBack(site) => RateClass::Pass(site),
+        Ahead::CtcfBack(site) => RateClass::BacksideStep(site),
         Ahead::CtcfBackHeld | Ahead::Blocked => RateClass::Never,
     }
 }
@@ -307,9 +308,9 @@ fn evict_class(leg_k: LegKey, world: &World) -> RateClass {
     }
     match ahead(world, leg_k) {
         // The CTCF turns out bound...
-        Ahead::CtcfBack(site) => RateClass::Bound(site),
+        Ahead::CtcfBack(site) => RateClass::BacksideEvict(site),
         // ...or is, for certain.
-        Ahead::CtcfBackHeld => RateClass::Certain,
+        Ahead::CtcfBackHeld => RateClass::HeldBacksideEvict,
         Ahead::Free | Ahead::Blocked => RateClass::Never,
     }
 }
@@ -676,7 +677,10 @@ mod tests {
         let leg = world.lefs[keys[0]].legs[0];
         let step = Action::Step { leg }.rate_class(&world);
         let evict = Action::Evict { leg }.rate_class(&world);
-        assert_eq!((step, evict), (RateClass::Pass(25), RateClass::Bound(25)));
+        assert_eq!(
+            (step, evict),
+            (RateClass::BacksideStep(25), RateClass::BacksideEvict(25))
+        );
         assert_eq!(step.rate(&RATES, &world), 0.75 * RATES.step);
         assert_eq!(evict.rate(&RATES, &world), 0.25 * RATES.step);
         // The right leg faces open lattice.
