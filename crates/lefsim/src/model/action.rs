@@ -5,7 +5,7 @@ use rand::distributions::OpenClosed01;
 use smallvec::SmallVec;
 
 use super::entity::{LefKey, LegKey, Mobility};
-use super::lattice::{Direction, Position, SiteKind};
+use super::lattice::{Direction, Lattice, Position, SiteKind};
 use super::spawn::{Spawn, sample_checked};
 use super::world::World;
 use super::{Schedule, SimRng, Time};
@@ -76,7 +76,7 @@ impl Action {
     /// Pure: compute when this action would next fire given the current world
     /// state and clock. Does not mutate.
     pub fn schedule(&self, world: &World, rates: &Rates, now: Time, rng: &mut SimRng) -> Schedule {
-        at_rate(self.rate_class(world).rate(rates, world), now, rng)
+        at_rate(self.rate_class(world).rate(rates, &world.lattice), now, rng)
     }
 
     /// Which rate formula applies to this action in `world`, without the
@@ -189,13 +189,15 @@ pub(crate) enum RateClass {
 }
 
 impl RateClass {
-    /// The rate this class names.
-    pub(crate) fn rate(self, rates: &Rates, world: &World) -> f64 {
+    /// The rate this class names. It reads only the rates and the lattice,
+    /// both fixed for a run, never the state: so equal classes give equal
+    /// rates by construction.
+    pub(crate) fn rate(self, rates: &Rates, lattice: &Lattice) -> f64 {
         match self {
             RateClass::Never => 0.0,
             RateClass::Step | RateClass::HeldBacksideEvict => rates.step,
-            RateClass::BacksideStep(site) => (1.0 - strength(world, site)) * rates.step,
-            RateClass::BacksideEvict(site) => strength(world, site) * rates.step,
+            RateClass::BacksideStep(site) => (1.0 - strength(lattice, site)) * rates.step,
+            RateClass::BacksideEvict(site) => strength(lattice, site) * rates.step,
             RateClass::RespawnCaptured => rates.respawn_captured,
             RateClass::RespawnBlocked => rates.respawn_blocked,
             RateClass::RespawnBasal => rates.respawn,
@@ -204,8 +206,8 @@ impl RateClass {
 }
 
 /// The strength of the CTCF at `site`.
-fn strength(world: &World, site: Position) -> f64 {
-    match world.lattice.sites[site as usize].kind {
+fn strength(lattice: &Lattice, site: Position) -> f64 {
+    match lattice.sites[site as usize].kind {
         SiteKind::Ctcf { strength, .. } => strength,
         SiteKind::Plain => unreachable!("a rate class names a CTCF site"),
     }
@@ -630,7 +632,7 @@ mod tests {
         use Mobility::Captured;
         let rate = |lefs: &[LefSpec], which: usize| {
             let (world, keys) = world_with(lefs);
-            respawn_class(keys[which], &world).rate(&RATES, &world)
+            respawn_class(keys[which], &world).rate(&RATES, &world.lattice)
         };
         // Both legs free: basal.
         assert_eq!(rate(&[((5, Moving), (8, Moving))], 0), RATES.respawn);
@@ -681,8 +683,8 @@ mod tests {
             (step, evict),
             (RateClass::BacksideStep(25), RateClass::BacksideEvict(25))
         );
-        assert_eq!(step.rate(&RATES, &world), 0.75 * RATES.step);
-        assert_eq!(evict.rate(&RATES, &world), 0.25 * RATES.step);
+        assert_eq!(step.rate(&RATES, &world.lattice), 0.75 * RATES.step);
+        assert_eq!(evict.rate(&RATES, &world.lattice), 0.25 * RATES.step);
         // The right leg faces open lattice.
         let right = world.lefs[keys[0]].legs[1];
         assert_eq!(

@@ -28,8 +28,9 @@ methods:
     current world state and clock, when would this action next fire? Returns
     `Schedule::At(t)` or `Schedule::Never`. It must not mutate. Internally it
     has two steps: the action's rate class (which rate formula applies in this
-    state, naming a CTCF by its site), then that class's rate. Two states with
-    the same class give the same rate.
+    state, naming a CTCF by its site), then that class's rate. The rate reads
+    only the class, the rates and the lattice, never the state, so two states
+    with the same class give the same rate.
 - `fire(&mut World, ..., now, &mut Rng, &mut Touched)`: **mutates**. Applies the
     event's effects to the world and pushes every leg or LEF whose state (or
     scheduling-relevant neighborhood) changed into `Touched`.
