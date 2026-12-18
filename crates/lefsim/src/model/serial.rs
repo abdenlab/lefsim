@@ -3,7 +3,7 @@
 //! [`Lattice`], [`World`] and [`Model`] never deserialize field by field:
 //! serde goes through these plain-data mirrors and then the usual
 //! constructors, so loading checks everything building does, and derived
-//! state (occupancy, slotmap keys) is rebuilt rather than read.
+//! state (occupancy, entity keys) is rebuilt rather than read.
 
 use serde::{Deserialize, Serialize};
 

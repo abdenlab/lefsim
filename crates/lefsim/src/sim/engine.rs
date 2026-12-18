@@ -3,7 +3,7 @@
 //! Built around an indexed binary min-heap of actions keyed by event time
 //! (`super::heap::IndexedHeap`, a textbook Gibson-Bruck "next reaction method"
 //! structure). Rescheduling an action mutates its priority in place via a
-//! slotmap-keyed position lookup; every action stays in the heap for the
+//! key-indexed position lookup; every action stays in the heap for the
 //! simulation's lifetime. A `Schedule::Never` schedule is represented by
 //! `+∞` priority, which sits at the bottom of the heap without being
 //! removed.

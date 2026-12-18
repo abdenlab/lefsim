@@ -5,8 +5,8 @@ use rand::distributions::OpenClosed01;
 use smallvec::SmallVec;
 
 use super::entity::{LefKey, LegKey, Mobility};
-use super::lattice::{Direction, Position, SiteKind};
-use super::spawn::Spawn;
+use super::lattice::{Direction, Lattice, Position, SiteKind};
+use super::spawn::{Spawn, sample_checked};
 use super::world::World;
 use super::{Schedule, SimRng, Time};
 
@@ -76,10 +76,18 @@ impl Action {
     /// Pure: compute when this action would next fire given the current world
     /// state and clock. Does not mutate.
     pub fn schedule(&self, world: &World, rates: &Rates, now: Time, rng: &mut SimRng) -> Schedule {
+        at_rate(self.rate_class(world).rate(rates, &world.lattice), now, rng)
+    }
+
+    /// Which rate formula applies to this action in `world`, without the
+    /// rates: the part of scheduling that depends on the state. Equal classes
+    /// mean equal rates, so whether an action needs rescheduling can be
+    /// reasoned about without floating point.
+    pub(crate) fn rate_class(&self, world: &World) -> RateClass {
         match *self {
-            Action::Step { leg } => schedule_step(leg, world, rates, now, rng),
-            Action::Respawn { lef } => schedule_respawn(lef, world, rates, now, rng),
-            Action::Evict { leg } => schedule_evict(leg, world, rates, now, rng),
+            Action::Step { leg } => step_class(leg, world),
+            Action::Respawn { lef } => respawn_class(lef, world),
+            Action::Evict { leg } => evict_class(leg, world),
         }
     }
 
@@ -154,6 +162,57 @@ impl Touched {
 
 // ----- per-variant schedule implementations -----
 
+/// Which rate formula an action's rate comes from. A CTCF is named by its
+/// site, and its strength is read from the lattice only when the rate is
+/// computed.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum RateClass {
+    /// Rate zero: the action can't fire.
+    Never,
+    /// A step at the full `step` rate.
+    Step,
+    /// A step onto the back side of the CTCF at this site, which holds no
+    /// leg: it passes at `(1 - strength) * step`.
+    BacksideStep(Position),
+    /// Eviction at the back side of the CTCF at this site, which holds no
+    /// leg: at `strength * step`.
+    BacksideEvict(Position),
+    /// Eviction at the back side of a CTCF that holds a captured leg: at the
+    /// full `step` rate.
+    HeldBacksideEvict,
+    /// A respawn at `respawn_captured`: either leg captured.
+    RespawnCaptured,
+    /// A respawn at `respawn_blocked`: either leg blocked, neither captured.
+    RespawnBlocked,
+    /// A respawn at the basal `respawn` rate.
+    RespawnBasal,
+}
+
+impl RateClass {
+    /// The rate this class names. It reads only the rates and the lattice,
+    /// both fixed for a run, never the state: so equal classes give equal
+    /// rates by construction.
+    pub(crate) fn rate(self, rates: &Rates, lattice: &Lattice) -> f64 {
+        match self {
+            RateClass::Never => 0.0,
+            RateClass::Step | RateClass::HeldBacksideEvict => rates.step,
+            RateClass::BacksideStep(site) => (1.0 - strength(lattice, site)) * rates.step,
+            RateClass::BacksideEvict(site) => strength(lattice, site) * rates.step,
+            RateClass::RespawnCaptured => rates.respawn_captured,
+            RateClass::RespawnBlocked => rates.respawn_blocked,
+            RateClass::RespawnBasal => rates.respawn,
+        }
+    }
+}
+
+/// The strength of the CTCF at `site`.
+fn strength(lattice: &Lattice, site: Position) -> f64 {
+    match lattice.sites[site as usize].kind {
+        SiteKind::Ctcf { strength, .. } => strength,
+        SiteKind::Plain => unreachable!("a rate class names a CTCF site"),
+    }
+}
+
 /// What's on the site ahead of a leg, as far as stepping is concerned.
 #[derive(Copy, Clone, Debug, PartialEq)]
 enum Ahead {
@@ -161,9 +220,9 @@ enum Ahead {
     /// it. (A CTCF met from its capture side may capture it on landing.)
     Free,
     /// An empty CTCF met from behind (its capture side faces away from the
-    /// leg), with this strength, the chance it's bound: the leg passes onto
-    /// it or is evicted by it, competing.
-    CtcfBack(f64),
+    /// leg), at this site: the leg passes onto it or is evicted by it,
+    /// competing, as the CTCF's strength (the chance it's bound) decides.
+    CtcfBack(Position),
     /// A CTCF met from behind and holding a captured leg: bound for certain,
     /// so the leg can only be evicted.
     CtcfBackHeld,
@@ -183,20 +242,16 @@ fn ahead(world: &World, leg_k: LegKey) -> Ahead {
     else {
         return Ahead::Blocked;
     };
-    let back = match world.lattice.sites[target as usize].kind {
-        SiteKind::Ctcf {
-            captures_from,
-            strength,
-        } if captures_from == leg.facing => Some(strength),
-        _ => None,
-    };
+    let back = matches!(
+        world.lattice.sites[target as usize].kind,
+        SiteKind::Ctcf { captures_from, .. } if captures_from == leg.facing
+    );
     let occupants = world.legs_at(target);
     match back {
-        Some(strength) if occupants.is_empty() => Ahead::CtcfBack(strength),
-        Some(_)
-            if occupants
-                .iter()
-                .any(|&o| world.legs[o].mobility == Mobility::Captured) =>
+        true if occupants.is_empty() => Ahead::CtcfBack(target),
+        true if occupants
+            .iter()
+            .any(|&o| world.legs[o].mobility == Mobility::Captured) =>
         {
             Ahead::CtcfBackHeld
         }
@@ -235,69 +290,47 @@ fn at_rate(rate: f64, now: Time, rng: &mut SimRng) -> Schedule {
     }
 }
 
-fn schedule_step(
-    leg_k: LegKey,
-    world: &World,
-    rates: &Rates,
-    now: Time,
-    rng: &mut SimRng,
-) -> Schedule {
+fn step_class(leg_k: LegKey, world: &World) -> RateClass {
     if world.legs[leg_k].mobility != Mobility::Moving {
-        return Schedule::Never;
+        return RateClass::Never;
     }
     match ahead(world, leg_k) {
-        Ahead::Free => at_rate(rates.step, now, rng),
+        Ahead::Free => RateClass::Step,
         // Immune to eviction: it just steps on.
-        Ahead::CtcfBack(_) if protected(world, leg_k) => at_rate(rates.step, now, rng),
+        Ahead::CtcfBack(_) if protected(world, leg_k) => RateClass::Step,
         // Passing: the CTCF turns out unbound.
-        Ahead::CtcfBack(strength) => at_rate((1.0 - strength) * rates.step, now, rng),
-        Ahead::CtcfBackHeld | Ahead::Blocked => Schedule::Never,
+        Ahead::CtcfBack(site) => RateClass::BacksideStep(site),
+        Ahead::CtcfBackHeld | Ahead::Blocked => RateClass::Never,
     }
 }
 
-fn schedule_evict(
-    leg_k: LegKey,
-    world: &World,
-    rates: &Rates,
-    now: Time,
-    rng: &mut SimRng,
-) -> Schedule {
+fn evict_class(leg_k: LegKey, world: &World) -> RateClass {
     if world.legs[leg_k].mobility != Mobility::Moving || protected(world, leg_k) {
-        return Schedule::Never;
+        return RateClass::Never;
     }
     match ahead(world, leg_k) {
         // The CTCF turns out bound...
-        Ahead::CtcfBack(strength) => at_rate(strength * rates.step, now, rng),
+        Ahead::CtcfBack(site) => RateClass::BacksideEvict(site),
         // ...or is, for certain.
-        Ahead::CtcfBackHeld => at_rate(rates.step, now, rng),
-        Ahead::Free | Ahead::Blocked => Schedule::Never,
+        Ahead::CtcfBackHeld => RateClass::HeldBacksideEvict,
+        Ahead::Free | Ahead::Blocked => RateClass::Never,
     }
 }
 
-fn schedule_respawn(
-    lef_k: LefKey,
-    world: &World,
-    rates: &Rates,
-    now: Time,
-    rng: &mut SimRng,
-) -> Schedule {
-    at_rate(respawn_rate(lef_k, world, rates), now, rng)
-}
-
-/// A LEF's respawn rate in the current state, the first that applies:
-/// `respawn_captured` if either leg is captured, `respawn_blocked` if either
-/// is blocked, else `respawn`.
-fn respawn_rate(lef_k: LefKey, world: &World, rates: &Rates) -> f64 {
+/// A LEF's respawn class in the current state, the first that applies:
+/// captured if either leg is captured, blocked if either is blocked, else
+/// basal.
+fn respawn_class(lef_k: LefKey, world: &World) -> RateClass {
     let legs = world.lefs[lef_k].legs;
     if legs
         .iter()
         .any(|&l| world.legs[l].mobility == Mobility::Captured)
     {
-        rates.respawn_captured
+        RateClass::RespawnCaptured
     } else if legs.iter().any(|&l| blocked(world, l)) {
-        rates.respawn_blocked
+        RateClass::RespawnBlocked
     } else {
-        rates.respawn
+        RateClass::RespawnBasal
     }
 }
 
@@ -402,7 +435,7 @@ fn fire_respawn(
     world.remove_leg(l1, p1);
     world.remove_leg(l2, p2);
 
-    let new_pos = spawn.sample(world, rng);
+    let new_pos = sample_checked(spawn, world, rng);
 
     // Touch neighbors of the new spawn site.
     for d in [Direction::Left, Direction::Right] {
@@ -595,11 +628,11 @@ mod tests {
     }
 
     #[test]
-    fn respawn_rate_takes_the_first_rule_that_applies() {
+    fn respawn_class_takes_the_first_rule_that_applies() {
         use Mobility::Captured;
         let rate = |lefs: &[LefSpec], which: usize| {
             let (world, keys) = world_with(lefs);
-            respawn_rate(keys[which], &world, &RATES)
+            respawn_class(keys[which], &world).rate(&RATES, &world.lattice)
         };
         // Both legs free: basal.
         assert_eq!(rate(&[((5, Moving), (8, Moving))], 0), RATES.respawn);
@@ -636,6 +669,31 @@ mod tests {
         assert_eq!(
             rate(&[((0, Moving), (20, Captured))], 0),
             RATES.respawn_captured
+        );
+    }
+
+    #[test]
+    fn rate_classes_name_a_ctcf_by_its_site() {
+        // The left leg at 26 faces the bare CTCF at 25 from behind.
+        let (world, keys) = world_on(lattice(0.25), &[((26, Moving), (30, Moving))]);
+        let leg = world.lefs[keys[0]].legs[0];
+        let step = Action::Step { leg }.rate_class(&world);
+        let evict = Action::Evict { leg }.rate_class(&world);
+        assert_eq!(
+            (step, evict),
+            (RateClass::BacksideStep(25), RateClass::BacksideEvict(25))
+        );
+        assert_eq!(step.rate(&RATES, &world.lattice), 0.75 * RATES.step);
+        assert_eq!(evict.rate(&RATES, &world.lattice), 0.25 * RATES.step);
+        // The right leg faces open lattice.
+        let right = world.lefs[keys[0]].legs[1];
+        assert_eq!(
+            Action::Step { leg: right }.rate_class(&world),
+            RateClass::Step
+        );
+        assert_eq!(
+            Action::Evict { leg: right }.rate_class(&world),
+            RateClass::Never
         );
     }
 

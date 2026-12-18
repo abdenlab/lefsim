@@ -47,7 +47,8 @@ first rate that applies:
 
 ## CTCFs
 
-A CTCF's `captures_from` names its capture side; the other side evicts.
+A CTCF's `captures_from` names its capture side; the other side, its back side
+(or evict side), evicts.
 
 - `captures_from: Right`: its right side captures, its left side evicts.
 - `captures_from: Left`: its left side captures, its right side evicts.
@@ -81,9 +82,10 @@ the next one if it slips past the CTCF that would capture it.
 
 A spawn rule picks where a LEF rebinds. The built-in rule, `UniformNonCtcf`,
 rejection-samples until it finds an empty plain site (it needs 2n − 1 plain
-sites for n LEFs). Custom rules must implement the small `Spawn` trait. Unlike
-translocating legs, a spawned LEF landing on a CTCF may be captured there, but
-never evicted.
+sites for n LEFs). Custom rules must implement the small `Spawn` trait, and must
+return a site on the lattice that no leg occupies; the engine checks this after
+every sample and panics if a rule breaks it. Unlike translocating legs, a
+spawned LEF landing on a CTCF may be captured there, but never evicted.
 
 ## Validity
 
